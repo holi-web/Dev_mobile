@@ -31,6 +31,17 @@ class BusController extends Controller
             $query->where('status', (string) $request->string('status'));
         }
 
+        if ($request->boolean('online_only')) {
+            $query
+                ->whereNotNull('driver_id')
+                ->whereNotNull('latitude')
+                ->whereNotNull('longitude')
+                ->where('last_position_at', '>=', now()->subSeconds(90))
+                ->whereHas('driver', fn ($driver) => $driver
+                    ->where('is_approved', true)
+                    ->where('is_suspended', false));
+        }
+
         $targetStop = $request->filled('target_stop_id')
             ? BusStop::find((string) $request->string('target_stop_id'))
             : null;
@@ -165,6 +176,15 @@ class BusController extends Controller
     public function updateLocation(Request $request, string $busId): JsonResponse
     {
         $bus = Bus::with('line')->findOrFail($busId);
+
+        if (
+            $request->user()?->role === 'driver'
+            && (int) $bus->driver_id !== (int) $request->user()->id
+        ) {
+            return response()->json([
+                'message' => 'Vous ne pouvez mettre à jour que la position de votre véhicule.',
+            ], Response::HTTP_FORBIDDEN);
+        }
 
         $validated = $request->validate([
             'current_point_index' => ['nullable', 'integer', 'min:0'],

@@ -27,6 +27,18 @@ class EnsureUserRole
             ], Response::HTTP_FORBIDDEN);
         }
 
+        if ($user->role === 'driver' && ! $user->is_approved) {
+            return response()->json([
+                'message' => 'Votre inscription chauffeur est en attente de validation.',
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        if ($user->role === 'driver' && $user->is_suspended) {
+            return response()->json([
+                'message' => 'Votre compte chauffeur est suspendu.',
+            ], Response::HTTP_FORBIDDEN);
+        }
+
         return $next($request);
     }
 }

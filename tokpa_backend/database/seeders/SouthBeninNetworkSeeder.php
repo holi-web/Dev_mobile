@@ -5,6 +5,7 @@ namespace Database\Seeders;
 use App\Models\Bus;
 use App\Models\BusLine;
 use App\Models\BusStop;
+use App\Models\DriverReport;
 use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
@@ -241,6 +242,43 @@ class SouthBeninNetworkSeeder extends Seeder
                 ])
             );
         }
+
+        DriverReport::updateOrCreate(
+            ['id' => 1],
+            [
+                'reporter_id' => $passenger->id,
+                'driver_id' => $driver->id,
+                'bus_id' => 'b1',
+                'category' => 'dangerous_driving',
+                'description' => 'Signalement de démonstration : conduite dangereuse près de Godomey.',
+                'status' => 'open',
+                'priority' => 'high',
+            ],
+        );
+        DriverReport::updateOrCreate(
+            ['id' => 2],
+            [
+                'reporter_id' => $passenger->id,
+                'driver_id' => $driver->id,
+                'bus_id' => 'b1',
+                'category' => 'missed_stop',
+                'description' => 'Signalement de démonstration : arrêt Étoile Rouge non desservi.',
+                'status' => 'open',
+                'priority' => 'normal',
+            ],
+        );
+        DriverReport::updateOrCreate(
+            ['id' => 3],
+            [
+                'reporter_id' => $passenger->id,
+                'driver_id' => $driver->id,
+                'bus_id' => 'b1',
+                'category' => 'inappropriate_behavior',
+                'description' => 'Signalement de démonstration : comportement à vérifier.',
+                'status' => 'in_progress',
+                'priority' => 'normal',
+            ],
+        );
 
         // Ligne favorite par défaut pour le passager de démo
         $passenger->favoriteLines()->syncWithoutDetaching(['L1']);

@@ -100,6 +100,69 @@ class TokpaApiTest extends TestCase
             ->assertOk();
     }
 
+    public function test_driver_registration_waits_for_admin_approval_and_registers_vehicle(): void
+    {
+        $registration = $this->postJson('/api/v1/auth/register-driver', [
+            'name' => 'Zola Adandé',
+            'email' => 'zola.driver@example.bj',
+            'phone' => '+2290197002233',
+            'password' => 'secret123',
+            'password_confirmation' => 'secret123',
+            'plate' => 'ab 123 cd',
+            'line_id' => 'L1',
+        ])->assertCreated()
+            ->assertJsonPath('data.user.role', 'driver')
+            ->assertJsonPath('data.user.is_approved', false)
+            ->assertJsonPath('data.vehicle.plate', 'AB 123 CD')
+            ->assertJsonPath('data.vehicle.line_id', 'L1')
+            ->assertJsonPath('data.vehicle.is_active', false);
+
+        $driverId = $registration->json('data.user.id');
+        $busId = $registration->json('data.vehicle.id');
+
+        $this->assertDatabaseHas('buses', [
+            'id' => $busId,
+            'driver_id' => $driverId,
+            'plate' => 'AB 123 CD',
+            'is_active' => false,
+        ]);
+
+        $this->postJson('/api/v1/auth/login', [
+            'login' => 'zola.driver@example.bj',
+            'password' => 'secret123',
+        ])->assertForbidden()
+            ->assertJsonPath(
+                'message',
+                'Votre inscription chauffeur est en attente de validation par un administrateur.',
+            );
+
+        $admin = User::where('email', 'admin@tokpalive.bj')->firstOrFail();
+        Sanctum::actingAs($admin);
+        $this->getJson('/api/v1/admin/drivers')
+            ->assertOk()
+            ->assertJsonFragment([
+                'is_approved' => false,
+                'plate' => 'AB 123 CD',
+                'line_id' => 'L1',
+                'is_active' => false,
+            ]);
+
+        $this->patchJson("/api/v1/admin/drivers/{$driverId}/approval")
+            ->assertOk()
+            ->assertJsonPath('data.is_approved', true)
+            ->assertJsonPath('data.active_buses_count', 1);
+        $this->assertDatabaseHas('buses', [
+            'id' => $busId,
+            'is_active' => true,
+        ]);
+
+        $this->postJson('/api/v1/auth/login', [
+            'login' => 'zola.driver@example.bj',
+            'password' => 'secret123',
+        ])->assertOk()
+            ->assertJsonPath('user.is_approved', true);
+    }
+
     public function test_passenger_cannot_manage_buses_but_driver_can(): void
     {
         $passenger = User::where('email', 'passager@tokpalive.bj')->firstOrFail();
@@ -134,53 +197,144 @@ class TokpaApiTest extends TestCase
         $this->deleteJson("/api/v1/buses/{$busId}")->assertOk();
     }
 
-    public function test_reservation_decrements_seats_can_be_cancelled_and_boarded(): void
+    public function test_passenger_can_signal_an_waiting_point_to_live_drivers_on_a_line(): void
     {
         $passenger = User::where('email', 'passager@tokpalive.bj')->firstOrFail();
         $driver = User::where('email', 'chauffeur@tokpalive.bj')->firstOrFail();
 
-        $beforeSeats = Bus::findOrFail('b1')->seats_remaining;
+        $bus = Bus::findOrFail('b1');
+        $bus->latitude = 6.4184;
+        $bus->longitude = 2.3418;
+        $bus->last_position_at = now();
+        $bus->save();
 
         Sanctum::actingAs($passenger);
-        $res = $this->postJson('/api/v1/reservations', [
-            'bus_id' => 'b1',
-            'origin_stop_id' => 'l1_uac',
-            'destination_stop_id' => 'l1_dantokpa',
-            'seats' => 2,
-            'payment_method' => 'mtn_momo',
-        ])->assertCreated()
-            ->assertJsonPath('data.total_fare_fcfa', 800)
-            ->assertJsonPath('data.status', 'confirmee');
-
-        $code = $res->json('data.code');
-        $this->assertSame($beforeSeats - 2, Bus::findOrFail('b1')->seats_remaining);
-
-        // Annulation -> restaure les places
-        $this->postJson("/api/v1/reservations/{$code}/cancel")
+        $this->getJson('/api/v1/buses?line_id=L1&online_only=1')
             ->assertOk()
-            ->assertJsonPath('data.status', 'annulee');
-        $this->assertSame($beforeSeats, Bus::findOrFail('b1')->seats_remaining);
-
-        // Nouvelle réservation + embarquement par chauffeur
-        $res2 = $this->postJson('/api/v1/reservations', [
-            'bus_id' => 'b1',
-            'origin_stop_id' => 'l1_uac',
-            'destination_stop_id' => 'l1_etoile',
-            'seats' => 1,
-            'payment_method' => 'especes',
-        ])->assertCreated();
-
-        $code2 = $res2->json('data.code');
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('data.0.id', 'b1');
+        $waitingRequest = $this->postJson('/api/v1/waiting-requests', [
+            'line_id' => 'L1',
+            'latitude' => 6.4105,
+            'longitude' => 2.3375,
+        ])->assertCreated()
+            ->assertJsonPath('data.line_code', 'L1')
+            ->assertJsonPath('data.latitude', 6.4105);
+        $this->assertDatabaseHas('waiting_requests', [
+            'id' => $waitingRequest->json('data.id'),
+            'passenger_id' => $passenger->id,
+            'line_id' => 'L1',
+            'status' => 'pending',
+        ]);
 
         Sanctum::actingAs($driver);
-        $this->postJson("/api/v1/reservations/{$code2}/board")
+        $this->getJson('/api/v1/waiting-requests')
             ->assertOk()
-            ->assertJsonPath('data.status', 'embarquee')
-            ->assertJsonPath('data.payment_status', 'paye');
-
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.line_code', 'L1')
+            ->assertJsonPath('data.0.latitude', 6.4105);
         $this->getJson('/api/v1/stats/overview')
             ->assertOk()
             ->assertJsonPath('data.lines_count', 5);
+    }
+
+    public function test_passenger_can_target_a_specific_driver_for_a_waiting_request(): void
+    {
+        $passenger = User::where('email', 'passager@tokpalive.bj')->firstOrFail();
+        $driver = User::where('email', 'chauffeur@tokpalive.bj')->firstOrFail();
+
+        $otherDriver = User::create([
+            'name' => 'Autre Chauffeur',
+            'email' => 'autre.chauffeur@tokpalive.bj',
+            'password' => bcrypt('password123'),
+            'role' => 'driver',
+            'is_approved' => true,
+            'is_suspended' => false,
+        ]);
+
+        $bus = Bus::findOrFail('b1');
+        $bus->latitude = 6.4184;
+        $bus->longitude = 2.3418;
+        $bus->last_position_at = now();
+        $bus->save();
+
+        $otherBus = Bus::create([
+            'id' => 'b_other',
+            'plate' => 'ZZ 0001 RB',
+            'line_id' => 'L1',
+            'driver_id' => $otherDriver->id,
+            'driver_name' => $otherDriver->name,
+            'latitude' => 6.3900,
+            'longitude' => 2.3500,
+            'is_active' => true,
+            'last_position_at' => now(),
+        ]);
+
+        Sanctum::actingAs($passenger);
+
+        // Ciblage d’un véhicule qui ne dessert pas la ligne : refusé.
+        $this->postJson('/api/v1/waiting-requests', [
+            'line_id' => 'L2',
+            'bus_id' => $bus->id,
+            'latitude' => 6.4105,
+            'longitude' => 2.3375,
+        ])->assertUnprocessable();
+
+        $created = $this->postJson('/api/v1/waiting-requests', [
+            'line_id' => 'L1',
+            'bus_id' => $bus->id,
+            'latitude' => 6.4105,
+            'longitude' => 2.3375,
+        ])->assertCreated()
+            ->assertJsonPath('data.bus_id', 'b1')
+            ->assertJsonPath('data.driver_id', $driver->id);
+
+        $this->assertDatabaseHas('waiting_requests', [
+            'id' => $created->json('data.id'),
+            'bus_id' => 'b1',
+            'driver_id' => $driver->id,
+        ]);
+
+        // Le chauffeur ciblé la voit.
+        Sanctum::actingAs($driver);
+        $this->getJson('/api/v1/waiting-requests')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.bus_id', 'b1');
+
+        // Un autre chauffeur de la même ligne ne la voit pas.
+        Sanctum::actingAs($otherDriver);
+        $this->getJson('/api/v1/waiting-requests')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_waiting_request_requires_a_recent_driver_gps_position(): void
+    {
+        $passenger = User::where('email', 'passager@tokpalive.bj')->firstOrFail();
+        Sanctum::actingAs($passenger);
+
+        $this->postJson('/api/v1/waiting-requests', [
+            'line_id' => 'L1',
+            'latitude' => 6.4105,
+            'longitude' => 2.3375,
+        ])->assertUnprocessable()
+            ->assertJsonPath(
+                'message',
+                'Aucun chauffeur de cette ligne ne partage sa position actuellement.',
+            );
+    }
+
+    public function test_reservation_api_is_no_longer_exposed(): void
+    {
+        Sanctum::actingAs(
+            User::where('email', 'passager@tokpalive.bj')->firstOrFail(),
+        );
+
+        $this->getJson('/api/v1/reservations')->assertNotFound();
+        $this->postJson('/api/v1/reservations', [
+            'payment_method' => 'mtn_momo',
+        ])->assertNotFound();
     }
 
     public function test_traffic_report_and_favorites(): void
@@ -205,5 +359,59 @@ class TokpaApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('count', 2);
         $this->deleteJson('/api/v1/favorites/L4')->assertOk();
+    }
+
+    public function test_driver_reports_are_persisted_and_admin_actions_are_role_protected(): void
+    {
+        $passenger = User::where('email', 'passager@tokpalive.bj')->firstOrFail();
+        $driver = User::where('email', 'chauffeur@tokpalive.bj')->firstOrFail();
+        $admin = User::where('email', 'admin@tokpalive.bj')->firstOrFail();
+
+        Sanctum::actingAs($passenger);
+        $created = $this->postJson('/api/v1/driver-reports', [
+            'bus_id' => 'b1',
+            'category' => 'dangerous_driving',
+            'description' => 'Le chauffeur roulait trop vite près de Godomey.',
+        ])->assertCreated()
+            ->assertJsonPath('data.driver.id', $driver->id)
+            ->assertJsonPath('data.status', 'open')
+            ->assertJsonPath('data.priority', 'high');
+
+        $reportId = $created->json('data.id');
+
+        Sanctum::actingAs($driver);
+        $this->getJson('/api/v1/admin/driver-reports')->assertForbidden();
+        $this->patchJson("/api/v1/admin/drivers/{$driver->id}/suspension", [
+            'is_suspended' => true,
+        ])->assertForbidden();
+
+        Sanctum::actingAs($admin);
+        $this->getJson('/api/v1/admin/driver-reports')
+            ->assertOk()
+            ->assertJsonPath('count', 4);
+        $this->patchJson("/api/v1/admin/driver-reports/{$reportId}", [
+            'status' => 'in_progress',
+            'admin_note' => 'Enquête ouverte auprès du chauffeur.',
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'in_progress')
+            ->assertJsonPath('data.admin_note', 'Enquête ouverte auprès du chauffeur.');
+        $this->patchJson("/api/v1/admin/drivers/{$driver->id}/suspension", [
+            'is_suspended' => true,
+            'reason' => 'Enquête en cours.',
+        ])->assertOk()
+            ->assertJsonPath('data.is_suspended', true);
+
+        Sanctum::actingAs($driver->fresh());
+        $this->postJson('/api/v1/buses', [
+            'plate' => 'ZZ 9988 RB',
+            'line_id' => 'L1',
+        ])->assertForbidden();
+
+        Sanctum::actingAs($admin);
+        $this->patchJson("/api/v1/admin/drivers/{$driver->id}/suspension", [
+            'is_suspended' => false,
+            'reason' => 'Enquête terminée.',
+        ])->assertOk()
+            ->assertJsonPath('data.is_suspended', false);
     }
 }

@@ -636,7 +636,7 @@ class PassengerHome extends StatelessWidget {
                     ),
                     const SizedBox(height: 7),
                     const Text(
-                      'Bonjour, Oholiab 👋',
+                      'Bonjour, User',
                       style: TextStyle(
                         fontSize: 27,
                         fontWeight: FontWeight.w900,

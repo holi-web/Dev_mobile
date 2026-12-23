@@ -150,6 +150,32 @@ Future<Position> _getCurrentPosition() async {
   );
 }
 
+/// Position de repli (Abomey-Calavi / UAC) utilisée quand le GPS ne répond pas,
+/// est trop imprécis, ou situe l’utilisateur hors du réseau du sud du Bénin.
+Position _demoPosition() {
+  return Position(
+    latitude: 6.4184,
+    longitude: 2.3418,
+    timestamp: DateTime.now(),
+    accuracy: 10,
+    altitude: 0,
+    altitudeAccuracy: 0,
+    heading: 0,
+    headingAccuracy: 0,
+    speed: 0,
+    speedAccuracy: 0,
+  );
+}
+
+/// Centre approximatif du réseau (Cotonou) pour détecter une position hors zone.
+const _networkCenter = LatLng(6.3654, 2.4183);
+
+/// Au-delà de cette distance, la position n’est plus représentative du réseau.
+const _maxNetworkDistanceMeters = 50000.0;
+
+/// Délai maximal d’attente de la position avant de basculer en mode démonstration.
+const _locationTimeout = Duration(seconds: 8);
+
 class AppShell extends StatefulWidget {
   const AppShell({this.apiClient, super.key});
 
@@ -289,6 +315,9 @@ class _AppShellState extends State<AppShell> {
               apiClient: _apiClient,
               onSearch: (departure, destination, routeStops) => _openPage(
                 RouteDetailsPage(
+                  apiClient: _apiClient,
+                  sessionProvider: () => _session,
+                  onLogin: () => _openLogin(requiredRole: 'passenger'),
                   departure: departure,
                   destination: destination,
                   routeStops: routeStops,
@@ -530,7 +559,7 @@ class _Card extends StatelessWidget {
           ),
         ],
       ),
-      child: child,
+      child: Material(type: MaterialType.transparency, child: child),
     );
   }
 }
@@ -832,6 +861,280 @@ class _HolidayRibbon extends StatelessWidget {
   }
 }
 
+/// Champ de choix d’arrêt avec recherche intégrée (remplace la liste déroulante).
+class _StopSearchField extends StatelessWidget {
+  const _StopSearchField({
+    required this.hint,
+    required this.icon,
+    required this.iconColor,
+    required this.stops,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final String hint;
+  final IconData icon;
+  final Color iconColor;
+  final List<TransitStop> stops;
+  final TransitStop? selected;
+  final ValueChanged<TransitStop> onSelected;
+
+  Future<void> _open(BuildContext context) async {
+    final choice = await showModalBottomSheet<TransitStop>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => _StopSearchSheet(
+        title: hint,
+        stops: stops,
+        selectedId: selected?.id,
+      ),
+    );
+
+    if (choice != null) onSelected(choice);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = selected;
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _open(context),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
+          child: Row(
+            children: [
+              Icon(icon, color: iconColor, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  value == null ? hint : '${value.name} • ${value.zone}',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: value == null ? AppColors.muted : AppColors.ink,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const Icon(
+                Icons.search_rounded,
+                color: AppColors.muted,
+                size: 18,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Feuille de recherche d’arrêt : saisie libre + résultats filtrés.
+class _StopSearchSheet extends StatefulWidget {
+  const _StopSearchSheet({
+    required this.title,
+    required this.stops,
+    this.selectedId,
+  });
+
+  final String title;
+  final List<TransitStop> stops;
+  final String? selectedId;
+
+  @override
+  State<_StopSearchSheet> createState() => _StopSearchSheetState();
+}
+
+class _StopSearchSheetState extends State<_StopSearchSheet> {
+  String _query = '';
+
+  List<TransitStop> get _results {
+    final query = _query.trim().toLowerCase();
+    if (query.isEmpty) return widget.stops;
+
+    return widget.stops
+        .where(
+          (stop) =>
+              stop.name.toLowerCase().contains(query) ||
+              stop.zone.toLowerCase().contains(query) ||
+              stop.lineId.toLowerCase().contains(query),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final results = _results;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.72,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.title,
+                    style: const TextStyle(
+                      color: AppColors.ink,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    autofocus: true,
+                    onChanged: (value) => setState(() => _query = value),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Rechercher un arrêt ou une zone…',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                      filled: true,
+                      fillColor: const Color(0xFFF4F7F5),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: results.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Aucun arrêt ne correspond à cette recherche.',
+                        style: TextStyle(color: AppColors.muted),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: results.length,
+                      itemBuilder: (context, index) {
+                        final stop = results[index];
+                        final isSelected = stop.id == widget.selectedId;
+                        return ListTile(
+                          onTap: () => Navigator.of(context).pop(stop),
+                          leading: CircleAvatar(
+                            backgroundColor: isSelected
+                                ? AppColors.green
+                                : AppColors.lightGreen,
+                            child: Icon(
+                              Icons.place_rounded,
+                              size: 18,
+                              color: isSelected
+                                  ? Colors.white
+                                  : AppColors.green,
+                            ),
+                          ),
+                          title: Text(
+                            stop.name,
+                            style: const TextStyle(
+                              color: AppColors.ink,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text('${stop.zone} • ${stop.lineId}'),
+                          trailing: isSelected
+                              ? const Icon(
+                                  Icons.check_circle_rounded,
+                                  color: AppColors.green,
+                                )
+                              : null,
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Liste sélectionnable des chauffeurs d’une ligne (partagée par la carte
+/// « Chauffeurs proches » et la page d’itinéraire).
+class _DriverPicker extends StatelessWidget {
+  const _DriverPicker({
+    required this.buses,
+    required this.selectedBusId,
+    required this.onSelect,
+    required this.distanceLabel,
+  });
+
+  final List<TransitBus> buses;
+  final String? selectedBusId;
+  final ValueChanged<TransitBus> onSelect;
+  final String Function(TransitBus bus) distanceLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        for (final bus in buses)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _Card(
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                onTap: () => onSelect(bus),
+                selected: bus.id == selectedBusId,
+                leading: CircleAvatar(
+                  backgroundColor: bus.id == selectedBusId
+                      ? AppColors.green
+                      : AppColors.lightGreen,
+                  child: Icon(
+                    Icons.directions_bus_filled_rounded,
+                    color: bus.id == selectedBusId
+                        ? Colors.white
+                        : AppColors.green,
+                  ),
+                ),
+                title: Text(
+                  bus.driverName,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+                subtitle: Text('Véhicule ${bus.plate} • ${bus.lineId}'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      distanceLabel(bus),
+                      style: const TextStyle(
+                        color: AppColors.darkGreen,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      bus.id == selectedBusId
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      color: bus.id == selectedBusId
+                          ? AppColors.green
+                          : AppColors.muted,
+                      size: 21,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _SearchCard extends StatefulWidget {
   const _SearchCard({required this.apiClient, required this.onSearch});
 
@@ -849,8 +1152,8 @@ class _SearchCard extends StatefulWidget {
 
 class _SearchCardState extends State<_SearchCard> {
   late Future<TransitCatalog> _catalogFuture;
-  String? _departureId;
-  String? _destinationId;
+  TransitStop? _departure;
+  TransitStop? _destination;
   String? _error;
 
   @override
@@ -867,15 +1170,8 @@ class _SearchCardState extends State<_SearchCard> {
   }
 
   void _search(TransitCatalog catalog) {
-    TransitStop? findStop(String? id) {
-      for (final stop in catalog.stops) {
-        if (stop.id == id) return stop;
-      }
-      return null;
-    }
-
-    final departure = findStop(_departureId);
-    final destination = findStop(_destinationId);
+    final departure = _departure;
+    final destination = _destination;
     if (departure == null || destination == null) {
       setState(() => _error = 'Choisis un départ et une destination.');
       return;
@@ -921,51 +1217,6 @@ class _SearchCardState extends State<_SearchCard> {
       return startIndex <= endIndex ? stops : stops.reversed.toList();
     }
     return [departure, destination];
-  }
-
-  Widget _stopSelector({
-    required String hint,
-    required IconData icon,
-    required Color iconColor,
-    required List<TransitStop> stops,
-    required String? selectedId,
-    required ValueChanged<String?> onChanged,
-  }) {
-    return DropdownButtonFormField<String>(
-      isExpanded: true,
-      initialValue: selectedId,
-      decoration: InputDecoration(
-        hintText: hint,
-        prefixIcon: Icon(icon, color: iconColor),
-        filled: true,
-        fillColor: Colors.white,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 10,
-        ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
-        ),
-      ),
-      items: stops
-          .map(
-            (stop) => DropdownMenuItem(
-              value: stop.id,
-              child: Text(
-                '${stop.name} • ${stop.zone}',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppColors.ink,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          )
-          .toList(growable: false),
-      onChanged: onChanged,
-    );
   }
 
   @override
@@ -1041,25 +1292,25 @@ class _SearchCardState extends State<_SearchCard> {
               }
 
               final selectors = [
-                _stopSelector(
+                _StopSearchField(
                   hint: 'Où êtes-vous ?',
                   icon: Icons.trip_origin_rounded,
                   iconColor: AppColors.green,
                   stops: stops,
-                  selectedId: _departureId,
-                  onChanged: (value) => setState(() {
-                    _departureId = value;
+                  selected: _departure,
+                  onSelected: (stop) => setState(() {
+                    _departure = stop;
                     _error = null;
                   }),
                 ),
-                _stopSelector(
+                _StopSearchField(
                   hint: 'Où allez-vous ?',
                   icon: Icons.location_on_rounded,
                   iconColor: AppColors.red,
                   stops: stops,
-                  selectedId: _destinationId,
-                  onChanged: (value) => setState(() {
-                    _destinationId = value;
+                  selected: _destination,
+                  onSelected: (stop) => setState(() {
+                    _destination = stop;
                     _error = null;
                   }),
                 ),
@@ -2895,24 +3146,169 @@ class _AuthFieldLabel extends StatelessWidget {
   }
 }
 
-class RouteDetailsPage extends StatelessWidget {
+class RouteDetailsPage extends StatefulWidget {
   const RouteDetailsPage({
+    required this.apiClient,
+    required this.sessionProvider,
+    required this.onLogin,
     this.departure = _sampleDeparture,
     this.destination = _sampleDestination,
     this.routeStops = _sampleRouteStops,
     super.key,
   });
 
+  final TransitApiClient apiClient;
+  final TransitSession? Function() sessionProvider;
+  final Future<void> Function() onLogin;
   final TransitStop departure;
   final TransitStop destination;
   final List<TransitStop> routeStops;
 
   @override
+  State<RouteDetailsPage> createState() => _RouteDetailsPageState();
+}
+
+class _RouteDetailsPageState extends State<RouteDetailsPage> {
+  List<TransitBus> _buses = const [];
+  String? _selectedBusId;
+  String? _error;
+  String? _requestMessage;
+  bool _isLoading = true;
+  bool _isSending = false;
+  bool _requestSent = false;
+  Timer? _refreshTimer;
+
+  String get _lineId => widget.departure.lineId;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshBuses();
+    _refreshTimer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => _refreshBuses(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refreshBuses() async {
+    try {
+      final buses = await widget.apiClient.fetchBuses(
+        lineId: _lineId,
+        onlineOnly: true,
+      );
+      if (!mounted) return;
+      final online = buses
+          .where(
+            (bus) =>
+                bus.isActive && bus.driverId != null && bus.hasCoordinates,
+          )
+          .toList(growable: false);
+      setState(() {
+        _buses = online;
+        if (_selectedBusId != null &&
+            !online.any((bus) => bus.id == _selectedBusId)) {
+          _selectedBusId = null;
+          _requestSent = false;
+          _requestMessage = null;
+        }
+        _isLoading = false;
+        _error = null;
+      });
+    } on TransitApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  TransitBus? get _selectedBus {
+    final busId = _selectedBusId;
+    if (busId == null) return null;
+    for (final bus in _buses) {
+      if (bus.id == busId) return bus;
+    }
+    return null;
+  }
+
+  void _selectBus(TransitBus bus) {
+    setState(() {
+      _selectedBusId = _selectedBusId == bus.id ? null : bus.id;
+      _requestSent = false;
+      _requestMessage = null;
+      _error = null;
+    });
+  }
+
+  Future<void> _signalWaiting() async {
+    final bus = _selectedBus;
+    if (bus == null) return;
+
+    var session = widget.sessionProvider();
+    if (session == null) {
+      await widget.onLogin();
+      if (!mounted) return;
+      session = widget.sessionProvider();
+    }
+    if (session == null) return;
+
+    setState(() {
+      _isSending = true;
+      _error = null;
+      _requestMessage = null;
+    });
+
+    try {
+      await widget.apiClient.createWaitingRequest(
+        session,
+        lineId: _lineId,
+        latitude: widget.departure.latitude!,
+        longitude: widget.departure.longitude!,
+        busId: bus.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _requestSent = true;
+        _requestMessage =
+            'Votre présence a été signalée à ${bus.driverName} (véhicule ${bus.plate}). Il vous voit sur sa carte pendant 10 minutes.';
+      });
+    } on TransitApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final departure = widget.departure;
+    final destination = widget.destination;
+    final selected = _selectedBus;
+    final hasStopCoordinates =
+        departure.hasCoordinates && destination.hasCoordinates;
+
+    String distanceLabel(TransitBus bus) {
+      if (!departure.hasCoordinates) return '';
+      final meters = const Distance().as(
+        LengthUnit.Meter,
+        LatLng(departure.latitude!, departure.longitude!),
+        LatLng(bus.latitude!, bus.longitude!),
+      );
+      return '${(meters / 1000).toStringAsFixed(1)} km';
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
-          'Choisir un trajet',
+          'Chauffeurs proches',
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
       ),
@@ -2923,13 +3319,92 @@ class RouteDetailsPage extends StatelessWidget {
             _PageHeading(
               eyebrow: 'VOTRE ITINÉRAIRE',
               title: '${departure.name} → ${destination.name}',
-              subtitle: 'Carte et arrêts du parcours',
+              subtitle:
+                  'Choisissez un chauffeur de la ligne $_lineId pour lui signaler votre présence.',
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             _RouteMapCard(
               departure: departure,
               destination: destination,
-              routeStops: routeStops,
+              routeStops: widget.routeStops,
+              buses: _buses,
+              selectedBusId: _selectedBusId,
+            ),
+            const SizedBox(height: 16),
+            _SectionTitle('Chauffeurs sur $_lineId'),
+            if (_isLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_buses.isEmpty)
+              const _Card(
+                child: Text(
+                  'Aucun chauffeur ne partage actuellement sa position sur cette ligne. Réessayez dans quelques instants.',
+                  style: TextStyle(color: AppColors.muted),
+                ),
+              )
+            else
+              _DriverPicker(
+                buses: _buses,
+                selectedBusId: _selectedBusId,
+                onSelect: _selectBus,
+                distanceLabel: distanceLabel,
+              ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              _Card(
+                child: Text(
+                  _error!,
+                  style: const TextStyle(
+                    color: AppColors.red,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            if (_requestSent && _requestMessage != null)
+              _Card(
+                child: Text(
+                  _requestMessage!,
+                  style: const TextStyle(
+                    color: AppColors.green,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              )
+            else if (_buses.isNotEmpty && hasStopCoordinates) ...[
+              if (selected == null)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: Center(
+                    child: Text(
+                      'Choisissez un chauffeur dans la liste pour lui signaler votre présence.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: AppColors.muted, fontSize: 12.5),
+                    ),
+                  ),
+                ),
+              _PrimaryButton(
+                label: _isSending
+                    ? 'Envoi en cours…'
+                    : selected == null
+                    ? 'Choisissez un chauffeur'
+                    : 'Signaler ma présence à ${selected.driverName.split(' ').first}',
+                icon: Icons.notifications_active_outlined,
+                onPressed: _isSending || selected == null
+                    ? null
+                    : _signalWaiting,
+              ),
+            ],
+            const SizedBox(height: 10),
+            const Center(
+              child: Text(
+                'Aucun paiement dans l’application. Le règlement se fait en présentiel auprès du chauffeur.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
             ),
           ],
         ),
@@ -2944,12 +3419,16 @@ class _RouteMapCard extends StatelessWidget {
     this.destination = _sampleDestination,
     this.routeStops = _sampleRouteStops,
     this.livePosition,
+    this.buses = const [],
+    this.selectedBusId,
   });
 
   final TransitStop departure;
   final TransitStop destination;
   final List<TransitStop> routeStops;
   final LatLng? livePosition;
+  final List<TransitBus> buses;
+  final String? selectedBusId;
 
   @override
   Widget build(BuildContext context) {
@@ -3033,6 +3512,23 @@ class _RouteMapCard extends StatelessWidget {
                       size: 38,
                     ),
                   ),
+                for (final bus in buses)
+                  if (bus.hasCoordinates)
+                    Marker(
+                      point: LatLng(bus.latitude!, bus.longitude!),
+                      width: 56,
+                      height: 56,
+                      child: Tooltip(
+                        message: '${bus.driverName} • ${bus.plate}',
+                        child: Icon(
+                          Icons.directions_bus_filled_rounded,
+                          color: bus.id == selectedBusId
+                              ? AppColors.darkGreen
+                              : AppColors.green,
+                          size: bus.id == selectedBusId ? 50 : 36,
+                        ),
+                      ),
+                    ),
               ],
             ),
             SimpleAttributionLayer.singleLink(
@@ -3109,6 +3605,8 @@ class _TrackingPageState extends State<TrackingPage> {
   bool _isLoading = true;
   bool _isSending = false;
   bool _requestSent = false;
+  bool _isDemoPosition = false;
+  String? _selectedBusId;
 
   @override
   void initState() {
@@ -3128,13 +3626,9 @@ class _TrackingPageState extends State<TrackingPage> {
   }
 
   Future<void> _loadMap() async {
+    final position = await _resolvePosition();
+
     try {
-      final position = await (widget.locationProvider ?? _getCurrentPosition)();
-      if (position.accuracy > 150) {
-        throw const LocationAccessException(
-          'La précision GPS est trop faible. Réessayez dans un endroit dégagé.',
-        );
-      }
       final catalog = await widget.apiClient.fetchCatalog();
       if (!mounted) return;
       setState(() {
@@ -3144,14 +3638,10 @@ class _TrackingPageState extends State<TrackingPage> {
         _isLoading = false;
         _error = null;
       });
-      _listenForLocationUpdates();
+      if (!_isDemoPosition) {
+        _listenForLocationUpdates();
+      }
       await _refreshBuses();
-    } on LocationAccessException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.message;
-        _isLoading = false;
-      });
     } on TransitApiException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -3159,6 +3649,41 @@ class _TrackingPageState extends State<TrackingPage> {
         _isLoading = false;
       });
     }
+  }
+
+  /// Récupère la position réelle, avec repli sur une position de démonstration
+  /// (GPS muet, refusé, imprécis ou hors du réseau) pour ne jamais bloquer l’écran.
+  Future<Position> _resolvePosition() async {
+    Position? position;
+
+    try {
+      position = await (widget.locationProvider ?? _getCurrentPosition)()
+          .timeout(_locationTimeout);
+    } on TimeoutException {
+      position = null;
+    } on LocationAccessException {
+      position = null;
+    } on Exception {
+      position = null;
+    }
+
+    final withoutGps =
+        position == null || position.accuracy > 150;
+    final outsideNetwork = position != null &&
+        const Distance().as(
+              LengthUnit.Meter,
+              _networkCenter,
+              LatLng(position.latitude, position.longitude),
+            ) >
+            _maxNetworkDistanceMeters;
+
+    if (withoutGps || outsideNetwork) {
+      _isDemoPosition = true;
+      return _demoPosition();
+    }
+
+    _isDemoPosition = false;
+    return position;
   }
 
   void _listenForLocationUpdates() {
@@ -3195,13 +3720,21 @@ class _TrackingPageState extends State<TrackingPage> {
         onlineOnly: true,
       );
       if (!mounted) return;
+      final online = buses
+          .where(
+            (bus) =>
+                bus.isActive && bus.driverId != null && bus.hasCoordinates,
+          )
+          .toList(growable: false);
       setState(() {
-        _buses = buses
-            .where(
-              (bus) =>
-                  bus.isActive && bus.driverId != null && bus.hasCoordinates,
-            )
-            .toList(growable: false);
+        _buses = online;
+        // Le chauffeur choisi a pu se déconnecter entre deux rafraîchissements.
+        if (_selectedBusId != null &&
+            !online.any((bus) => bus.id == _selectedBusId)) {
+          _selectedBusId = null;
+          _requestSent = false;
+          _requestMessage = null;
+        }
         _error = null;
       });
     } on TransitApiException catch (error) {
@@ -3244,10 +3777,33 @@ class _TrackingPageState extends State<TrackingPage> {
     );
   }
 
+  TransitBus? get _selectedBus {
+    final busId = _selectedBusId;
+    if (busId == null) return null;
+    for (final bus in _buses) {
+      if (bus.id == busId) return bus;
+    }
+    return null;
+  }
+
+  void _selectBus(TransitBus bus) {
+    setState(() {
+      if (_selectedBusId == bus.id) {
+        _selectedBusId = null;
+      } else {
+        _selectedBusId = bus.id;
+      }
+      _requestSent = false;
+      _requestMessage = null;
+      _error = null;
+    });
+  }
+
   Future<void> _signalWaiting() async {
     final position = _position;
     final line = _selectedLine;
-    if (position == null || line == null || _buses.isEmpty) return;
+    final bus = _selectedBus;
+    if (position == null || line == null || bus == null) return;
 
     var session = widget.sessionProvider();
     if (session == null) {
@@ -3268,12 +3824,13 @@ class _TrackingPageState extends State<TrackingPage> {
         lineId: line.id,
         latitude: position.latitude,
         longitude: position.longitude,
+        busId: bus.id,
       );
       if (!mounted) return;
       setState(() {
         _requestSent = true;
         _requestMessage =
-            'Votre point d’attente a été transmis aux chauffeurs connectés de ${line.code}. Il reste visible pendant 10 minutes.';
+            'Votre présence a été signalée à ${bus.driverName} (véhicule ${bus.plate}). Il vous voit sur sa carte pendant 10 minutes.';
       });
     } on TransitApiException catch (error) {
       if (!mounted) return;
@@ -3304,6 +3861,33 @@ class _TrackingPageState extends State<TrackingPage> {
               subtitle:
                   'Choisissez une ligne pour voir les véhicules connectés.',
             ),
+            if (_isDemoPosition) ...[
+              const SizedBox(height: 12),
+              _Card(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.info_outline_rounded,
+                      color: AppColors.green,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Position de démonstration (Abomey-Calavi) : votre GPS '
+                        'n’a pas répondu. Les chauffeurs affichés sont réels.',
+                        style: const TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 12.5,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             if (_catalog != null)
               DropdownButtonFormField<String>(
@@ -3413,14 +3997,16 @@ class _TrackingPageState extends State<TrackingPage> {
                             for (final bus in _nearestBuses)
                               Marker(
                                 point: LatLng(bus.latitude!, bus.longitude!),
-                                width: 48,
-                                height: 48,
+                                width: 56,
+                                height: 56,
                                 child: Tooltip(
                                   message: '${bus.driverName} • ${bus.plate}',
-                                  child: const Icon(
+                                  child: Icon(
                                     Icons.directions_bus_filled_rounded,
-                                    color: AppColors.green,
-                                    size: 36,
+                                    color: bus.id == _selectedBusId
+                                        ? AppColors.darkGreen
+                                        : AppColors.green,
+                                    size: bus.id == _selectedBusId ? 50 : 36,
                                   ),
                                 ),
                               ),
@@ -3448,34 +4034,12 @@ class _TrackingPageState extends State<TrackingPage> {
                   ),
                 )
               else
-                ..._nearestBuses.map(
-                  (bus) => Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _Card(
-                      child: ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const CircleAvatar(
-                          backgroundColor: AppColors.lightGreen,
-                          child: Icon(
-                            Icons.directions_bus_filled_rounded,
-                            color: AppColors.green,
-                          ),
-                        ),
-                        title: Text(
-                          bus.driverName,
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                        subtitle: Text('Véhicule ${bus.plate} • ${line?.code}'),
-                        trailing: Text(
-                          '${(_distanceTo(LatLng(position.latitude, position.longitude), bus) / 1000).toStringAsFixed(1)} km',
-                          style: const TextStyle(
-                            color: AppColors.darkGreen,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                _DriverPicker(
+                  buses: _nearestBuses,
+                  selectedBusId: _selectedBusId,
+                  onSelect: _selectBus,
+                  distanceLabel: (bus) =>
+                      '${(_distanceTo(LatLng(position.latitude, position.longitude), bus) / 1000).toStringAsFixed(1)} km',
                 ),
               const SizedBox(height: 8),
               if (_requestSent && _requestMessage != null)
@@ -3488,14 +4052,33 @@ class _TrackingPageState extends State<TrackingPage> {
                     ),
                   ),
                 )
-              else if (_nearestBuses.isNotEmpty)
+              else if (_nearestBuses.isNotEmpty) ...[
+                if (_selectedBus == null)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 10),
+                    child: Center(
+                      child: Text(
+                        'Choisissez un chauffeur dans la liste pour lui signaler votre présence.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                  ),
                 _PrimaryButton(
                   label: _isSending
                       ? 'Envoi en cours…'
-                      : 'Signaler que j’attends ici',
+                      : _selectedBus == null
+                      ? 'Choisissez un chauffeur'
+                      : 'Signaler ma présence à ${_selectedBus!.driverName.split(' ').first}',
                   icon: Icons.notifications_active_outlined,
-                  onPressed: _isSending ? null : _signalWaiting,
+                  onPressed: _isSending || _selectedBus == null
+                      ? null
+                      : _signalWaiting,
                 ),
+              ],
               const SizedBox(height: 10),
               const Center(
                 child: Text(

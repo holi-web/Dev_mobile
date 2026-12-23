@@ -249,12 +249,18 @@ class TransitApiClient {
     required String lineId,
     required double latitude,
     required double longitude,
+    String? busId,
   }) async {
     final json = await _requestJson(
       'POST',
       'waiting-requests',
       token: session.token,
-      body: {'line_id': lineId, 'latitude': latitude, 'longitude': longitude},
+      body: {
+        'line_id': lineId,
+        'latitude': latitude,
+        'longitude': longitude,
+        'bus_id': ?busId,
+      },
     );
     final data = json['data'];
     if (data is! Map<String, dynamic>) {
@@ -540,6 +546,9 @@ class TransitWaitingRequest {
     required this.longitude,
     required this.createdAt,
     required this.expiresAt,
+    this.busId,
+    this.driverId,
+    this.driverName,
   });
 
   final int id;
@@ -550,6 +559,9 @@ class TransitWaitingRequest {
   final double longitude;
   final DateTime createdAt;
   final DateTime expiresAt;
+  final String? busId;
+  final int? driverId;
+  final String? driverName;
 
   factory TransitWaitingRequest.fromJson(Map<String, dynamic> json) {
     return TransitWaitingRequest(
@@ -561,6 +573,11 @@ class TransitWaitingRequest {
       longitude: _requiredDouble(json, 'longitude'),
       createdAt: _requiredDateTime(json, 'created_at'),
       expiresAt: _requiredDateTime(json, 'expires_at'),
+      busId: json['bus_id'] is String ? json['bus_id'] as String : null,
+      driverId: json['driver_id'] is int ? json['driver_id'] as int : null,
+      driverName: json['driver_name'] is String
+          ? json['driver_name'] as String
+          : null,
     );
   }
 }

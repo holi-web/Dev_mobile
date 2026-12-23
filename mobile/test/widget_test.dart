@@ -718,13 +718,175 @@ void main() {
     expect(find.byType(FlutterMap), findsOneWidget);
     expect(find.text('Koffi Mensah'), findsOneWidget);
     expect(find.text('Véhicule BT 123 RB • L1'), findsOneWidget);
-    expect(find.text('Signaler que j’attends ici'), findsOneWidget);
+    expect(find.text('Choisissez un chauffeur'), findsOneWidget);
     expect(find.textContaining('paiement'), findsOneWidget);
     expect(
       find.text(
         'Aucun paiement dans l’application. Le règlement se fait en présentiel '
         'auprès du chauffeur.',
       ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('passenger picks a driver and signals their presence to them', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(430, 932);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    Map<String, dynamic>? sentBody;
+    final apiClient = TransitApiClient(
+      baseUri: Uri.parse('https://api.example.test/api/v1'),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/lines')) {
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'id': 'L1',
+                  'code': 'L1',
+                  'name': 'Calavi ⇄ Dantokpa',
+                  'corridor': 'Abomey-Calavi – Cotonou',
+                  'fare_fcfa': 400,
+                  'stops': [],
+                },
+              ],
+              'count': 1,
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (request.url.path.endsWith('/stops')) {
+          return http.Response(
+            jsonEncode({'data': [], 'count': 0}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (request.url.path.endsWith('/buses')) {
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'id': 'bus-1',
+                  'plate': 'BT 123 RB',
+                  'line_id': 'L1',
+                  'driver_id': 2,
+                  'driver_name': 'Koffi Mensah',
+                  'is_active': true,
+                  'latitude': 6.419,
+                  'longitude': 2.342,
+                  'last_position_at': DateTime.now().toIso8601String(),
+                },
+                {
+                  'id': 'bus-2',
+                  'plate': 'AX 9999 RB',
+                  'line_id': 'L1',
+                  'driver_id': 5,
+                  'driver_name': 'Sèna Dossou',
+                  'is_active': true,
+                  'latitude': 6.400,
+                  'longitude': 2.360,
+                  'last_position_at': DateTime.now().toIso8601String(),
+                },
+              ],
+              'count': 2,
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        expect(request.url.path, endsWith('/waiting-requests'));
+        sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({
+            'message': 'Votre présence a été signalée.',
+            'data': {
+              'id': 1,
+              'line_id': 'L1',
+              'line_code': 'L1',
+              'line_name': 'Calavi ⇄ Dantokpa',
+              'bus_id': sentBody!['bus_id'],
+              'driver_id': 2,
+              'driver_name': 'Koffi Mensah',
+              'latitude': 6.4184,
+              'longitude': 2.3418,
+              'created_at': DateTime.now().toIso8601String(),
+              'expires_at': DateTime.now()
+                  .add(const Duration(minutes: 10))
+                  .toIso8601String(),
+            },
+          }),
+          201,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    addTearDown(apiClient.close);
+    final position = Position(
+      longitude: 2.3418,
+      latitude: 6.4184,
+      timestamp: DateTime.now(),
+      accuracy: 10,
+      altitude: 0,
+      altitudeAccuracy: 10,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 0,
+      speedAccuracy: 0,
+    );
+    final session = TransitSession(
+      token: '«FREEPI_SECRET:SECRET_10»',
+      user: TransitUser(
+        id: 1,
+        name: 'Passager Démo',
+        email: 'passager@tokpalive.bj',
+        role: 'passenger',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TrackingPage(
+          apiClient: apiClient,
+          sessionProvider: () => session,
+          onLogin: () async {},
+          locationProvider: () async => position,
+          positionStreamProvider: () => const Stream<Position>.empty(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Aucun chauffeur choisi : le bouton n’envoie rien.
+    expect(find.text('Choisissez un chauffeur'), findsOneWidget);
+    expect(
+      find.text(
+        'Choisissez un chauffeur dans la liste pour lui signaler votre présence.',
+      ),
+      findsOneWidget,
+    );
+
+    // Le passager choisit le chauffeur de son choix.
+    await tester.ensureVisible(find.text('Koffi Mensah'));
+    await tester.tap(find.text('Koffi Mensah'));
+    await _pumpTransition(tester);
+    expect(find.text('Signaler ma présence à Koffi'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Signaler ma présence à Koffi'));
+    await tester.tap(find.text('Signaler ma présence à Koffi'));
+    await _pumpTransition(tester);
+
+    expect(sentBody?['bus_id'], 'bus-1');
+    expect(sentBody?['line_id'], 'L1');
+    expect(sentBody?['latitude'], 6.4184);
+    expect(
+      find.textContaining('Votre présence a été signalée à Koffi Mensah'),
       findsOneWidget,
     );
   });
@@ -854,6 +1016,13 @@ void main() {
             headers: {'content-type': 'application/json'},
           );
         }
+        if (request.url.path.endsWith('/buses')) {
+          return http.Response(
+            jsonEncode({'data': [], 'count': 0}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
         return http.Response(
           jsonEncode({
             'data': [
@@ -883,16 +1052,25 @@ void main() {
       find.text('Consultez les lignes et arrêts du réseau'),
       findsOneWidget,
     );
-    final selectors = find.byType(DropdownButtonFormField<String>);
-    expect(selectors, findsNWidgets(2));
-    await tester.tap(selectors.at(0));
-    await _pumpTransition(tester);
-    await tester.tap(find.text('Carrefour IITA • Abomey-Calavi').last);
-    await _pumpTransition(tester);
-    await tester.tap(selectors.at(1));
-    await _pumpTransition(tester);
-    await tester.tap(find.text('Marché Dantokpa • Cotonou').last);
-    await _pumpTransition(tester);
+
+    // Le départ se choisit via la recherche d’arrêt.
+    await tester.tap(find.text('Où êtes-vous ?'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'IITA');
+    await tester.pumpAndSettle();
+    expect(find.text('Dantokpa'), findsNothing);
+    await tester.tap(find.text('Carrefour IITA').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Carrefour IITA • Abomey-Calavi'), findsOneWidget);
+
+    // Puis la destination, aussi par recherche.
+    await tester.tap(find.text('Où allez-vous ?'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Dantokpa');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Marché Dantokpa').last);
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Rechercher'));
     await _pumpTransition(tester);
 
@@ -991,12 +1169,11 @@ void main() {
     await tester.pumpWidget(AutobusApp(apiClient: apiClient));
     await tester.pump(const Duration(milliseconds: 500));
 
-    final selectors = find.byType(DropdownButtonFormField<String>);
-    for (var index = 0; index < 2; index++) {
-      await tester.tap(selectors.at(index));
-      await _pumpTransition(tester);
-      await tester.tap(find.text('UAC (Portail) • Abomey-Calavi').last);
-      await _pumpTransition(tester);
+    for (final hint in ['Où êtes-vous ?', 'Où allez-vous ?']) {
+      await tester.tap(find.text(hint));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('UAC (Portail)').last);
+      await tester.pumpAndSettle();
     }
     await tester.tap(find.text('Rechercher'));
     await _pumpTransition(tester);
